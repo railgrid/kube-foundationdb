@@ -18,12 +18,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/faroshq/kube-foundationdb/pkg/drivers/fdb"
-	_ "github.com/faroshq/kube-foundationdb/pkg/drivers/fdb"
-	forkedFailpoint "github.com/faroshq/kube-foundationdb/test/robustness/failpoint"
-	etcdFDB "github.com/faroshq/kube-foundationdb/test/robustness/fdb"
-	forkedTraffic "github.com/faroshq/kube-foundationdb/test/robustness/traffic"
-	forkedValidate "github.com/faroshq/kube-foundationdb/test/robustness/validate"
+	"github.com/railgrid/kube-foundationdb/pkg/drivers/fdb"
+	_ "github.com/railgrid/kube-foundationdb/pkg/drivers/fdb"
+	forkedFailpoint "github.com/railgrid/kube-foundationdb/test/robustness/failpoint"
+	etcdFDB "github.com/railgrid/kube-foundationdb/test/robustness/fdb"
+	forkedTraffic "github.com/railgrid/kube-foundationdb/test/robustness/traffic"
+	forkedValidate "github.com/railgrid/kube-foundationdb/test/robustness/validate"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/etcd/server/v3/embed"
@@ -49,7 +49,7 @@ import (
 
 var (
 	WaitBeforeFailpoint = time.Second
-	WaitJitter          = traffic.DefaultCompactionPeriod
+	WaitJitter          = time.Millisecond * 200
 	WaitAfterFailpoint  = time.Second
 )
 
@@ -57,14 +57,19 @@ var tsc = []scenarios.TestScenario{
 	{
 		Name:    "KubernetesSingleClient",
 		Traffic: traffic.Kubernetes,
+		// No compaction traffic: in sequential-revision mode the driver's
+		// Compact is a no-op. No separate watch traffic either; the Kubernetes
+		// key-value loop already does list+watch, as before etcd 3.7 split
+		// the profile into KeyValue/Watch/Compaction.
 		Profile: traffic.Profile{
-			MinimalQPS:                     100,
-			MaximalQPS:                     1000,
-			BurstableQPS:                   1000,
-			MemberClientCount:              0,
-			ClusterClientCount:             1,
-			MaxNonUniqueRequestConcurrency: 3,
-			ForbidCompaction:               true,
+			KeyValue: &traffic.KeyValue{
+				MinimalQPS:                     100,
+				MaximalQPS:                     1000,
+				BurstableQPS:                   1000,
+				MemberClientCount:              0,
+				ClusterClientCount:             1,
+				MaxNonUniqueRequestConcurrency: 3,
+			},
 		},
 		Failpoint: forkedFailpoint.DummyFailpoint{},
 	},
@@ -98,49 +103,53 @@ func TestRobustnessExploratory(t *testing.T) {
 }
 
 func testRobustness(ctx context.Context, t *testing.T, lg *zap.Logger, s scenarios.TestScenario, c *e2e.EtcdProcessCluster) {
-	serverDataPaths := report.ServerDataPaths(c)
-	r := report.TestReport{
-		Logger:          lg,
-		ServersDataPath: serverDataPaths,
-		Traffic:         &report.TrafficDetail{ExpectUniqueRevision: s.Traffic.ExpectUniqueRevision()},
-	}
+	resultsPath := testResultsDirectory(t)
+	// The shim has no etcd data directory to copy, so no server data paths.
+	r, err := report.NewTestReport(lg, resultsPath, map[string]string{}, &report.TrafficDetail{ExpectUniqueRevision: s.Traffic.ExpectUniqueRevision()})
+	require.NoError(t, err)
 	var persistedRequests []model.EtcdRequest
 	var walToEtcdRequestsMapping []etcdFDB.WalDump
-	var err error
 	// t.Failed() returns false during panicking. We need to forcibly
 	// save data on panicking.
 	// Refer to: https://github.com/golang/go/issues/49929
 	panicked := true
 	defer func() {
 		_, persistResults := os.LookupEnv("PERSIST_RESULTS")
-		shouldReport := t.Failed() || panicked || persistResults
-		path := testResultsDirectory(t)
-		if shouldReport {
-			// No DirFS for F8N
-			r.ServersDataPath = map[string]string{}
-			if err := r.Report(path); err != nil {
-				t.Error(err)
-			}
-			persistWAL(t, path, walToEtcdRequestsMapping)
+		keep := t.Failed() || panicked || persistResults
+		if err := r.Finalize(t.Failed(), panicked); err != nil {
+			t.Error(err)
+		}
+		if keep {
+			persistWAL(t, resultsPath, walToEtcdRequestsMapping)
 		}
 	}()
-	r.Client = runScenario(ctx, t, s, lg, c)
+	clientReports := runScenario(ctx, t, s, lg, c)
+	r.SetClientReports(clientReports)
+	if err := r.SaveEtcdData(); err != nil {
+		t.Error(err)
+	}
 	persistedRequests, walToEtcdRequestsMapping, err = etcdFDB.WALToEtcdRequests()
 	if err != nil {
 		t.Error(err)
 	}
 
 	validateConfig := forkedValidate.Config{ExpectRevisionUnique: s.Traffic.ExpectUniqueRevision()}
-	result := forkedValidate.ValidateAndReturnVisualize(lg, validateConfig, r.Client, persistedRequests, 5*time.Minute)
-	r.Visualize = result.Linearization.Visualize
+	result := forkedValidate.ValidateAndReturnVisualize(lg, validateConfig, clientReports, persistedRequests, 5*time.Minute)
 	err = result.Error()
 	if err != nil {
 		t.Error(err)
 	}
+	// Unlike upstream the visualizer is always set: Visualize itself skips
+	// when linearization failed, and the other checks still run in this fork.
+	r.SetVisualizer(result.Linearization.Visualize)
 	panicked = false
 }
 
 func persistWAL(t *testing.T, resultsDirectory string, requests []etcdFDB.WalDump) {
+	if err := os.MkdirAll(resultsDirectory, 0o700); err != nil {
+		t.Errorf("Failed to create results directory: %v", err)
+		return
+	}
 	file, err := os.Create(filepath.Join(resultsDirectory, "wal.json"))
 	if err != nil {
 		t.Errorf("Failed to save WAL: %v", err)
@@ -200,12 +209,10 @@ func runScenario(ctx context.Context, t *testing.T, s scenarios.TestScenario, lg
 	g.Go(func() error {
 		endpoints := processEndpoints(clus)
 		err := client.CollectClusterWatchEvents(ctx, client.CollectClusterWatchEventsParam{
-			Lg:                    lg,
-			Endpoints:             endpoints,
-			MaxRevisionChan:       maxRevisionChan,
-			Cfg:                   s.Watch,
-			ClientSet:             watchSet,
-			BackgroundWatchConfig: s.Profile.BackgroundWatchConfig,
+			Lg:              lg,
+			Endpoints:       endpoints,
+			MaxRevisionChan: maxRevisionChan,
+			ClientSet:       watchSet,
 		})
 		return err
 	})

@@ -17,7 +17,7 @@ package validate
 import (
 	"errors"
 	"fmt"
-	forkedModel "github.com/faroshq/kube-foundationdb/test/robustness/model"
+	forkedModel "github.com/railgrid/kube-foundationdb/test/robustness/model"
 	"go.etcd.io/etcd/tests/v3/robustness/validate"
 	"math"
 	"time"
@@ -43,14 +43,12 @@ func ValidateAndReturnVisualize(lg *zap.Logger, cfg Config, reports []report.Cli
 	if len(persistedRequests) != 0 {
 		linearizableOperations = patchLinearizableOperations(linearizableOperations, reports, persistedRequests)
 	}
-
-	result.Linearization = validateLinearizableOperationsAndVisualize(lg, linearizableOperations, timeout)
+	keys := forkedModel.ModelKeys(linearizableOperations)
+	result.Linearization = validateLinearizableOperationsAndVisualize(lg, keys, linearizableOperations, timeout)
 	result.Linearization.AddToVisualization(operationsForVisualization)
-	//Skip other validations if model is not linearizable, as they are expected to fail too and obfuscate the logs.
-	//if result.Linearization.Error() != nil {
-	//	lg.Info("Skipping other validations as linearization failed")
-	//	return result
-	//}
+	// Unlike upstream, the watch and serializable validations still run when
+	// linearization fails: they validate against the driver's WAL, which is
+	// independent evidence.
 	if len(persistedRequests) == 0 {
 		lg.Info("Skipping other validations as persisted requests were empty")
 		return result

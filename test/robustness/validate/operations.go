@@ -16,7 +16,8 @@ package validate
 
 import (
 	"errors"
-	forkedModel "github.com/faroshq/kube-foundationdb/test/robustness/model"
+	"fmt"
+	forkedModel "github.com/railgrid/kube-foundationdb/test/robustness/model"
 	"go.etcd.io/etcd/tests/v3/robustness/validate"
 	"time"
 
@@ -32,30 +33,54 @@ var (
 	errFutureRevRespRequested = errors.New("request about a future rev with response")
 )
 
-func validateLinearizableOperationsAndVisualize(lg *zap.Logger, operations []porcupine.Operation, timeout time.Duration) validate.LinearizationResult {
+func validateLinearizableOperationsAndVisualize(lg *zap.Logger, keys []string, operations []porcupine.Operation, timeout time.Duration) validate.LinearizationResult {
 	lg.Info("Validating linearizable operations", zap.Duration("timeout", timeout))
 	start := time.Now()
-	check, info := porcupine.CheckOperationsVerbose(forkedModel.NonDeterministicModel, operations, timeout)
+
+	forkedModel.LinearizationDeadlineTripped.Store(0)
+
+	var timer *time.Timer
+	if timeout > 0 {
+		// Porcupine timeout is not always enforced (see https://github.com/anishathalye/porcupine/issues/44)
+		// Give it a small grace period before forcing the deadline from inside model execution.
+		timer = time.AfterFunc(timeout*11/10, func() {
+			forkedModel.LinearizationDeadlineTripped.Store(1)
+		})
+	}
+
+	m := forkedModel.NonDeterministicModel(keys)
+	check, info := porcupine.CheckOperationsVerbose(m, operations, timeout)
+	if timer != nil {
+		timer.Stop()
+	}
+	duration := time.Since(start)
+
 	result := validate.LinearizationResult{
 		Info:  info,
-		Model: forkedModel.NonDeterministicModel,
+		Model: m,
 	}
+
+	if forkedModel.LinearizationDeadlineTripped.Load() != 0 {
+		result.Status = validate.DeadlineExceeded
+		result.Message = "deadline exceeded"
+		lg.Error("Linearization deadline exceeded", zap.Duration("duration", duration))
+		return result
+	}
+
 	switch check {
 	case porcupine.Ok:
 		result.Status = validate.Success
-		lg.Info("Linearization success", zap.Duration("duration", time.Since(start)))
+		lg.Info("Linearization success", zap.Duration("duration", duration))
 	case porcupine.Unknown:
-		result.Status = validate.Failure
-		result.Message = "timed out"
-		result.Timeout = true
-		lg.Error("Linearization timed out", zap.Duration("duration", time.Since(start)))
+		result.Status = validate.Timeout
+		lg.Error("Linearization timed out", zap.Duration("duration", duration))
 	case porcupine.Illegal:
 		result.Status = validate.Failure
 		result.Message = "illegal"
-		lg.Error("Linearization illegal", zap.Duration("duration", time.Since(start)))
+		lg.Error("Linearization illegal", zap.Duration("duration", duration))
 	default:
 		result.Status = validate.Failure
-		result.Message = "unknown"
+		result.Message = fmt.Sprintf("unknown results from porcupine: %s", check)
 	}
 	return result
 }
@@ -66,8 +91,9 @@ func validateSerializableOperations(lg *zap.Logger, operations []porcupine.Opera
 	err := validateSerializableOperationsError(lg, operations, replay)
 	if err != nil {
 		lg.Error("Serializable validation failed", zap.Duration("duration", time.Since(start)), zap.Error(err))
+	} else {
+		lg.Info("Serializable validation success", zap.Duration("duration", time.Since(start)))
 	}
-	lg.Info("Serializable validation success", zap.Duration("duration", time.Since(start)))
 	return validate.ResultFromError(err)
 }
 

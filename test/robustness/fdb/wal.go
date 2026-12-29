@@ -1,7 +1,7 @@
 package fdb
 
 import (
-	"github.com/faroshq/kube-foundationdb/pkg/drivers/fdb"
+	"github.com/railgrid/kube-foundationdb/pkg/drivers/fdb"
 	"go.etcd.io/etcd/tests/v3/robustness/model"
 )
 

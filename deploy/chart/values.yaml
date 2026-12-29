@@ -1,0 +1,147 @@
+# Values of the kube-foundationdb chart. deploy/chart/README.md is the reference.
+
+# replicas: the shim keeps no state of its own, so every replica serves and
+# any number of them can share one FoundationDB directory.
+replicas: 2
+
+image:
+  repository: ghcr.io/railgrid/kube-foundationdb
+  # tag defaults to the chart's appVersion.
+  tag: ""
+  # digest, when set, pins the image and wins over tag (sha256:...).
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+foundationdb:
+  # clusterFile is how the shim finds the FoundationDB cluster. Set exactly
+  # one of value, configMap.name and secret.name. The image's client library
+  # is 7.3: the cluster must be 7.3 as well.
+  clusterFile:
+    # value is the content of the cluster file:
+    # <description>:<id>@<host>:<port>[,<host>:<port>...]
+    value: ""
+    # configMap names an existing ConfigMap holding the cluster file, such as
+    # the <cluster>-config ConfigMap of the FoundationDB operator (key
+    # cluster-file).
+    configMap:
+      name: ""
+      key: cluster-file
+    # secret names an existing Secret holding the cluster file.
+    secret:
+      name: ""
+      key: cluster-file
+  # directory is the FoundationDB directory the data lives in. One per
+  # control plane: control planes with different directories share a cluster
+  # without seeing each other's keys.
+  directory: etcd
+  # pollInterval bounds how late a replica learns of a write made through
+  # another replica. 0 relies on the FoundationDB watch alone (10-30ms).
+  pollInterval: 5ms
+  # tls is for a FoundationDB cluster that requires TLS: a Secret with the
+  # client certificate, its key and the CA.
+  tls:
+    secretName: ""
+    caKey: ca.crt
+    certKey: tls.crt
+    keyKey: tls.key
+
+# tls is the TLS of the etcd API the shim serves. Without it the API is
+# plaintext and unauthenticated: anyone who can reach the Service can read
+# and write every key, Secrets included. Leave it off only where a
+# NetworkPolicy or a mesh restricts access to the API servers.
+tls:
+  # secretName names a kubernetes.io/tls Secret (tls.crt, tls.key) valid for
+  # the Service's DNS names.
+  secretName: ""
+  # clientCA, when named, makes the shim require a client certificate signed
+  # by this CA (the API server's --etcd-certfile / --etcd-keyfile).
+  clientCA:
+    secretName: ""
+    key: ca.crt
+
+metrics:
+  # enabled serves Prometheus metrics on port 8080 (/metrics).
+  enabled: true
+  # plainHTTP keeps the metrics endpoint on HTTP when tls is on. false
+  # serves it with the same certificate and client CA as the etcd API.
+  plainHTTP: true
+  serviceMonitor:
+    # enabled creates a ServiceMonitor (needs the Prometheus operator CRDs).
+    enabled: false
+    interval: 30s
+    labels: {}
+
+# logFormat: plain or json.
+logFormat: plain
+# debug turns on debug logging.
+debug: false
+# extraArgs are appended to the container's arguments.
+extraArgs: []
+# extraEnv are added to the container's environment.
+extraEnv: []
+
+serviceAccount:
+  create: true
+  # name defaults to the release's full name.
+  name: ""
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 2379
+  annotations: {}
+
+podDisruptionBudget:
+  # enabled creates a PodDisruptionBudget when replicas is above 1.
+  enabled: true
+  maxUnavailable: 1
+
+networkPolicy:
+  # enabled creates a NetworkPolicy that admits the etcd API only from the
+  # pods and namespaces in from (NetworkPolicyPeer entries). The metrics port
+  # stays open inside the cluster.
+  enabled: false
+  from: []
+
+terminationGracePeriodSeconds: 30
+
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
+
+probes:
+  startup:
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 30
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 2
+    failureThreshold: 2
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    memory: 2Gi
+
+# hostAliases are added to the pod's /etc/hosts.
+hostAliases: []
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""

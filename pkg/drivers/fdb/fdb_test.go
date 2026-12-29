@@ -59,14 +59,14 @@ func TestFDB(t *testing.T) {
 	err = f.Start(ctx)
 	require.NoError(t, err)
 
-	watchAll := f.Watch(ctx, "/abc/", 0)
-	watchKey := f.Watch(ctx, fmt.Sprintf("/abc/key%04d", n-1), 0)
+	watchAll := watchRange(ctx, f, "/abc/", 0)
+	watchKey := watchRange(ctx, f, fmt.Sprintf("/abc/key%04d", n-1), 0)
 
-	_, result, err := f.List(ctx, "/", "/registry/health", 0, 0, false)
+	_, result, err := listPrefix(ctx, f, "/", "/registry/health", 0, 0, false)
 	require.NoError(t, err)
 	require.Empty(t, result)
 
-	_, result, err = f.List(ctx, "/registry/health", "/registry/health", 0, 0, false)
+	_, result, err = listPrefix(ctx, f, "/registry/health", "/registry/health", 0, 0, false)
 	require.NoError(t, err)
 	require.Len(t, result, 1, "Expected to find /registry/health in the list, but got: %v", result)
 
@@ -88,7 +88,7 @@ func TestFDB(t *testing.T) {
 	history = append(history, &server.Event{Delete: false, Create: true, KV: event})
 	currentRev := nextRev
 
-	_, result, err = f.List(ctx, "/abc/l/", "/abc/l/", 0, currentRev, false)
+	_, result, err = listPrefix(ctx, f, "/abc/l/", "/abc/l/", 0, currentRev, false)
 	require.NoError(t, err)
 	require.Equal(t, valuesAsSlice(events), result)
 
@@ -99,7 +99,7 @@ func TestFDB(t *testing.T) {
 
 			var event *server.KeyValue
 			if j == 0 {
-				_, getResult, err := f.Get(ctx, keyName, "", 1, 0, false)
+				_, getResult, err := f.Get(ctx, keyName, 0, false)
 				require.NoError(t, err)
 				require.Empty(t, getResult)
 
@@ -132,36 +132,36 @@ func TestFDB(t *testing.T) {
 			_, err = f.Create(ctx, keyName, value, 0)
 			require.Error(t, err)
 
-			_, result, err = f.List(ctx, "/abc/", "/abc/key", 0, currentRev, false)
+			_, result, err = listPrefix(ctx, f, "/abc/", "/abc/key", 0, currentRev, false)
 			require.NoError(t, err)
 			require.Equal(t, valuesAsSlice(events), orEmpty(result))
 
-			_, result, err = f.List(ctx, "/abc/", "", 0, currentRev, false)
+			_, result, err = listPrefix(ctx, f, "/abc/", "", 0, currentRev, false)
 			require.NoError(t, err)
 			require.Equal(t, valuesAsSlice(events), orEmpty(result))
 
-			_, result, err = f.List(ctx, "/abc/", "/abc/", 0, currentRev, false)
+			_, result, err = listPrefix(ctx, f, "/abc/", "/abc/", 0, currentRev, false)
 			require.NoError(t, err)
 			require.Equal(t, valuesAsSlice(events), orEmpty(result))
 
-			_, result, err = f.List(ctx, "/abc/", "/abc", 0, currentRev, false)
+			_, result, err = listPrefix(ctx, f, "/abc/", "/abc", 0, currentRev, false)
 			require.NoError(t, err)
 			require.Equal(t, valuesAsSlice(events), orEmpty(result))
 
-			_, count, err := f.Count(ctx, "/abc/", "/abc", currentRev)
+			_, count, err := countPrefix(ctx, f, "/abc/", "/abc", currentRev)
 			require.NoError(t, err)
 			require.Equal(t, int64(events.Len()), count)
 
-			rev, result, err := f.List(ctx, keyName, keyName, 0, 0, false)
+			rev, result, err := listPrefix(ctx, f, keyName, keyName, 0, 0, false)
 			require.NoError(t, err)
 			require.LessOrEqual(t, nextRev, rev)
 			require.Equal(t, []*server.KeyValue{event}, result)
 
-			_, count, err = f.Count(ctx, keyName, keyName, 0)
+			_, count, err = countPrefix(ctx, f, keyName, keyName, 0)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), count)
 
-			rev, result, err = f.List(ctx, "/", keyName, 0, 0, false)
+			rev, result, err = listPrefix(ctx, f, "/", keyName, 0, 0, false)
 			require.NoError(t, err)
 			require.NotContains(t, result, event)
 
@@ -174,29 +174,29 @@ func TestFDB(t *testing.T) {
 			events.Set(keyName, append(keyEvents, event))
 			currentRev = nextRev
 
-			rev, result, err = f.List(ctx, "/abc/", "/abc/key", 0, currentRev, false)
+			rev, result, err = listPrefix(ctx, f, "/abc/", "/abc/key", 0, currentRev, false)
 			require.NoError(t, err)
 			require.Equal(t, valuesAsSlice(events), result)
 			require.LessOrEqual(t, currentRev, rev)
 
-			_, resultKeysOnly, err := f.List(ctx, "/abc/", "/abc/key", 0, currentRev, true)
+			_, resultKeysOnly, err := listPrefix(ctx, f, "/abc/", "/abc/key", 0, currentRev, true)
 			require.NoError(t, err)
 			require.Equal(t, len(result), len(resultKeysOnly))
 
-			_, result, err = f.List(ctx, "/abc/key", "/abc/key", 0, currentRev, false)
+			_, result, err = listPrefix(ctx, f, "/abc/key", "/abc/key", 0, currentRev, false)
 			require.NoError(t, err)
 			require.Empty(t, result)
 
-			rev, result, err = f.List(ctx, keyName, keyName, 0, currentRev, false)
+			rev, result, err = listPrefix(ctx, f, keyName, keyName, 0, currentRev, false)
 			require.NoError(t, err)
 			require.LessOrEqual(t, nextRev, rev)
 			require.Equal(t, []*server.KeyValue{event}, result)
 
-			rev, result, err = f.List(ctx, "/", keyName, 0, currentRev, false)
+			rev, result, err = listPrefix(ctx, f, "/", keyName, 0, currentRev, false)
 			require.NoError(t, err)
 			require.NotContains(t, result, event)
 
-			rev, result, err = f.List(ctx, "/abc/", "/registry/health", 0, 1, false)
+			rev, result, err = listPrefix(ctx, f, "/abc/", "/registry/health", 0, 1, false)
 			require.NoError(t, err)
 			require.Empty(t, result)
 			require.LessOrEqual(t, nextRev, rev)
@@ -218,12 +218,12 @@ func TestFDB(t *testing.T) {
 	history = append(history, &server.Event{Delete: true, Create: false, KV: deleteEvent, PrevKV: keyEvents[len(keyEvents)-1]})
 	events.Delete(keyName)
 
-	rev, result, err := f.List(ctx, "/abc/", "/abc/key", 0, currentRev, false)
+	rev, result, err := listPrefix(ctx, f, "/abc/", "/abc/key", 0, currentRev, false)
 	require.NoError(t, err)
 	require.Equal(t, valuesAsSlice(events), result)
 	require.GreaterOrEqual(t, rev, currentRev)
 
-	rev, result, err = f.List(ctx, "/abc/", "/abc/key", 0, 0, false)
+	rev, result, err = listPrefix(ctx, f, "/abc/", "/abc/key", 0, 0, false)
 	require.NoError(t, err)
 	require.Equal(t, valuesAsSlice(events), result)
 	require.GreaterOrEqual(t, rev, currentRev)
@@ -274,7 +274,7 @@ func TestFDBLargeRecords(t *testing.T) {
 	err := f.Start(ctx)
 	require.NoError(t, err)
 
-	watchLarge := f.Watch(ctx, "/large/", 0)
+	watchLarge := watchRange(ctx, f, "/large/", 0)
 
 	// CI runners drive a much smaller FDB than a dev machine; 300 x 2 MiB
 	// records (written twice: by-revision + current-value) can back the commit
@@ -291,13 +291,13 @@ func TestFDBLargeRecords(t *testing.T) {
 	}
 
 	// Get record
-	_, kv, err := f.Get(ctx, "/large/key42", "", 0, 0, false)
+	_, kv, err := f.Get(ctx, "/large/key42", 0, false)
 	require.NoError(t, err)
 	require.NotNil(t, kv)
 	assert.Equal(t, "/large/key42", kv.Key)
 	assert.True(t, bytes.Equal(records["/large/key42"], kv.Value), "value for key '/large/key42' does not match")
 
-	_, kvKeyOnly, err := f.Get(ctx, "/large/key42", "", 0, 0, true)
+	_, kvKeyOnly, err := f.Get(ctx, "/large/key42", 0, true)
 	require.NoError(t, err)
 	require.NotNil(t, kvKeyOnly)
 	assert.Equal(t, "/large/key42", kvKeyOnly.Key)
@@ -305,22 +305,22 @@ func TestFDBLargeRecords(t *testing.T) {
 	assert.Equal(t, kv, kvKeyOnly)
 
 	// List all records
-	_, kvs, err := f.List(ctx, "/large/", "/large/", 0, 0, false)
+	_, kvs, err := listPrefix(ctx, f, "/large/", "/large/", 0, 0, false)
 	require.NoError(t, err)
 	require.Equal(t, recordCount, len(kvs))
 
 	// List all records
-	_, kvs2, err := f.List(ctx, "/large/", "/large/key0", 0, 0, false)
+	_, kvs2, err := listPrefix(ctx, f, "/large/", "/large/key0", 0, 0, false)
 	require.NoError(t, err)
 	require.Equal(t, recordCount-1, len(kvs2))
 
 	// Count all records
-	_, count, err := f.Count(ctx, "/large/", "/large/", 0)
+	_, count, err := countPrefix(ctx, f, "/large/", "/large/", 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(recordCount), count)
 
 	// Count all records
-	_, count, err = f.Count(ctx, "/large/", "/large/key0", 0)
+	_, count, err = countPrefix(ctx, f, "/large/", "/large/key0", 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(recordCount)-1, count)
 
@@ -339,12 +339,12 @@ func TestFDBLargeRecords(t *testing.T) {
 	delete(records, keyToDelete)
 
 	// Verify it's gone with Get
-	_, kv, err = f.Get(ctx, keyToDelete, "", 0, 0, false)
+	_, kv, err = f.Get(ctx, keyToDelete, 0, false)
 	require.NoError(t, err)
 	require.Nil(t, kv, "deleted record should not be found with Get")
 
 	// Verify it's gone with List
-	_, kvsAfterDelete, err := f.List(ctx, "/large/", "", 0, 0, false)
+	_, kvsAfterDelete, err := listPrefix(ctx, f, "/large/", "", 0, 0, false)
 	require.NoError(t, err)
 	require.Len(t, kvsAfterDelete, recordCount-1, "listKeyValue should have one less record after delete")
 
@@ -386,7 +386,7 @@ func TestCompaction(t *testing.T) {
 	require.Equal(t, updatedLease, updatedKv.Lease, "Lease should match the provided lease")
 
 	// Get created value by revision
-	_, kv, err := f.Get(ctx, keyName, "", 0, updatedRev-1, false)
+	_, kv, err := f.Get(ctx, keyName, updatedRev-1, false)
 	require.NoError(t, err)
 	require.NotNil(t, kv, "Expected to find the key after compaction")
 	require.Equal(t, value, kv.Value, "Value should match the updated value")
@@ -397,11 +397,11 @@ func TestCompaction(t *testing.T) {
 	require.Greater(t, compactRev, int64(0), "Expected a valid revision after compaction")
 
 	// Get value by revision
-	_, _, err = f.Get(ctx, keyName, "", 0, updatedRev-1, false)
+	_, _, err = f.Get(ctx, keyName, updatedRev-1, false)
 	require.ErrorIs(t, err, server.ErrCompacted)
 
 	// Verify the key still exists after compaction
-	_, kv, err = f.Get(ctx, keyName, "", 0, 0, false)
+	_, kv, err = f.Get(ctx, keyName, 0, false)
 	require.NoError(t, err)
 	require.NotNil(t, kv, "Expected to find the key after compaction")
 	require.Equal(t, keyName, kv.Key, "Key should match the original key")
@@ -409,12 +409,12 @@ func TestCompaction(t *testing.T) {
 	require.Equal(t, newValue, kv.Value, "Value should match the updated value")
 
 	// Verify the health key exists
-	_, kv, err = f.Get(ctx, "/registry/health", "", 0, 0, false)
+	_, kv, err = f.Get(ctx, "/registry/health", 0, false)
 	require.NoError(t, err)
 	require.NotNil(t, kv, "Expected to find the key after compaction")
 
 	// Verify the key can still be listed
-	_, kvs, err := f.List(ctx, "/abc/", "/abc/key", 0, 0, false)
+	_, kvs, err := listPrefix(ctx, f, "/abc/", "/abc/key", 0, 0, false)
 	require.NoError(t, err)
 	require.Len(t, kvs, 1, "Expected to find one key after compaction")
 	require.Equal(t, keyName, kvs[0].Key, "Listed key should match the original key")
@@ -422,21 +422,18 @@ func TestCompaction(t *testing.T) {
 	require.Equal(t, newValue, kvs[0].Value, "Listed key Value should match the updated value")
 
 	// Verify the key can still be counted
-	_, count, err := f.Count(ctx, "/abc/", "/abc/key", 0)
+	_, count, err := countPrefix(ctx, f, "/abc/", "/abc/key", 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count, "Expected to count one key after compaction")
 
-	// Verify the key can still be watched
-	watch := f.Watch(ctx, keyName, 0)
-	select {
-	case events := <-watch.Events:
-		require.Len(t, events, 1, "Expected one event after watching the key")
-		require.Equal(t, keyName, events[0].KV.Key, "Watched key should match the original key")
-		require.Equal(t, updatedKv.ModRevision, events[0].KV.ModRevision, "Watched key ModRevision should match the updated revision")
-		require.Equal(t, newValue, events[0].KV.Value, "Watched key Value should match the updated value")
-	case wRrr := <-watch.Errorc:
-		require.NoError(t, wRrr, "Expected no error while watching the key")
-	}
+	// A watch from a compacted revision is refused with the compact revision
+	watch := watchRange(ctx, f, keyName, updatedRev)
+	require.Equal(t, updatedRev, watch.CompactRevision, "Expected the watch from a compacted revision to report the compact revision")
+	require.GreaterOrEqual(t, watch.CurrentRevision, updatedRev)
+
+	// Verify the key can still be watched from past the compaction
+	watch = watchRange(ctx, f, keyName, updatedRev+1)
+	require.Zero(t, watch.CompactRevision)
 
 	// Verify the key can still be deleted
 	deleteRev, deleteKv, deleted, err := f.Delete(ctx, keyName, 0)
@@ -446,19 +443,30 @@ func TestCompaction(t *testing.T) {
 	require.Equal(t, keyName, deleteKv.Key, "Deleted key should match the original key")
 	require.Equal(t, newValue, deleteKv.Value, "Deleted key Value should match the updated value")
 	require.Equal(t, updatedLease, deleteKv.Lease, "Lease should match the provided lease")
+	select {
+	case events := <-watch.Events:
+		require.Len(t, events, 1, "Expected one event after deleting the watched key")
+		require.True(t, events[0].Delete)
+		require.Equal(t, keyName, events[0].KV.Key, "Watched key should match the original key")
+		require.Equal(t, deleteRev, events[0].KV.ModRevision, "Watched key ModRevision should match the delete revision")
+	case wRrr := <-watch.Errorc:
+		require.NoError(t, wRrr, "Expected no error while watching the key")
+	case <-time.After(10 * time.Second):
+		require.Fail(t, "Expected the delete to be watched")
+	}
 
 	// Verify the key is gone after deletion
-	_, kv, err = f.Get(ctx, keyName, "", 0, 0, false)
+	_, kv, err = f.Get(ctx, keyName, 0, false)
 	require.NoError(t, err)
 	require.Nil(t, kv, "Expected to not find the key after deletion")
 
 	// Verify the key is gone in the list
-	_, kvs, err = f.List(ctx, "/abc/", "/abc/key", 0, 0, false)
+	_, kvs, err = listPrefix(ctx, f, "/abc/", "/abc/key", 0, 0, false)
 	require.NoError(t, err)
 	require.Empty(t, kvs, "Expected to not find the key in the list after deletion")
 
 	// Verify the key is gone in the count
-	_, count, err = f.Count(ctx, "/abc/", "/abc/key", 0)
+	_, count, err = countPrefix(ctx, f, "/abc/", "/abc/key", 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(0), count, "Expected to count zero keys after deletion")
 
@@ -467,12 +475,12 @@ func TestCompaction(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify the health key exists
-	_, kv, err = f.Get(ctx, "/registry/health", "", 0, 0, false)
+	_, kv, err = f.Get(ctx, "/registry/health", 0, false)
 	require.NoError(t, err)
 	require.NotNil(t, kv, "Expected to find the key after compaction")
 
 	// Verify the key does not exist
-	watch = f.Watch(ctx, keyName, 0)
+	watch = watchRange(ctx, f, keyName, 0)
 	select {
 	case events := <-watch.Events:
 		require.Lenf(t, events, 0, "Expected no events after watching the deleted key")
@@ -483,9 +491,111 @@ func TestCompaction(t *testing.T) {
 	}
 
 	// Verify the old revision cannot be watched
-	watch = f.Watch(ctx, keyName, updatedRev)
-	require.NotNil(t, watch.CompactRevision)
-	require.NotNil(t, watch.CurrentRevision)
+	watch = watchRange(ctx, f, keyName, updatedRev)
+	require.Equal(t, deleteRev, watch.CompactRevision)
+	require.GreaterOrEqual(t, watch.CurrentRevision, deleteRev)
+}
+
+// Compacting to a revision keeps, per key, the newest revision at or below
+// it: a read pinned between the compact revision and the key's next change
+// still needs that value.
+func TestCompactionKeepsRevisionReadableAfterLaterUpdate(t *testing.T) {
+	forceRetryTransaction = func(i int) bool { return false }
+
+	f := NewFDB(connectionString, tls.Config{}, "dir-compact-pinned", &sync.WaitGroup{})
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelCtx()
+	require.NoError(t, f.Start(ctx))
+
+	createRev, err := f.Create(ctx, "/pinned/a", []byte("v1"), 0)
+	require.NoError(t, err)
+	// an unrelated write gives a revision to compact to and to read at
+	otherRev, err := f.Create(ctx, "/pinned/b", []byte("other"), 0)
+	require.NoError(t, err)
+	_, _, updated, err := f.Update(ctx, "/pinned/a", []byte("v2"), createRev, 0)
+	require.NoError(t, err)
+	require.True(t, updated)
+
+	_, err = f.Compact(ctx, otherRev)
+	require.NoError(t, err)
+
+	_, kv, err := f.Get(ctx, "/pinned/a", otherRev, false)
+	require.NoError(t, err)
+	require.NotNil(t, kv, "the value current at the compact revision must stay readable")
+	require.Equal(t, []byte("v1"), kv.Value)
+	require.Equal(t, createRev, kv.ModRevision)
+
+	_, kvs, err := listPrefix(ctx, f, "/pinned/", "/pinned/", 0, otherRev, false)
+	require.NoError(t, err)
+	require.Len(t, kvs, 2)
+	require.Equal(t, []byte("v1"), kvs[0].Value)
+
+	_, _, err = f.Get(ctx, "/pinned/a", createRev, false)
+	require.ErrorIs(t, err, server.ErrCompacted)
+}
+
+// The reported revision is the newest write of the directory: it does not
+// move while nothing is written, and reads, write responses, the watch
+// cursor and the watch batches all agree on it. kine relies on that to tell
+// which watchers are caught up before it sends watch progress.
+func TestRevisionOnlyAdvancesOnWrites(t *testing.T) {
+	forceRetryTransaction = func(i int) bool { return false }
+
+	f := NewFDB(connectionString, tls.Config{}, "dir-revisions", &sync.WaitGroup{})
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelCtx()
+	require.NoError(t, f.Start(ctx))
+
+	w := f.Watch(ctx, 0)
+	require.Zero(t, w.CompactRevision)
+
+	createRev, err := f.Create(ctx, "/rev/a", []byte("v"), 0)
+	require.NoError(t, err)
+
+	// the first batch reports where the watch starts; the next one the write
+	first := <-w.Eventc
+	require.Empty(t, first.Events)
+	require.Equal(t, w.CurrentRevision, first.CurrentRev)
+	require.Less(t, first.CurrentRev, createRev)
+	batch := <-w.Eventc
+	require.Len(t, batch.Events, 1)
+	require.Equal(t, createRev, batch.CurrentRev)
+
+	for range 3 {
+		time.Sleep(50 * time.Millisecond)
+
+		rev, kv, err := f.Get(ctx, "/rev/a", 0, false)
+		require.NoError(t, err)
+		require.NotNil(t, kv)
+		require.Equal(t, createRev, rev, "a read reports the newest write")
+
+		rev, _, err = listPrefix(ctx, f, "/rev/", "/rev/", 0, 0, false)
+		require.NoError(t, err)
+		require.Equal(t, createRev, rev)
+
+		rev, _, err = countPrefix(ctx, f, "/rev/", "/rev/", 0)
+		require.NoError(t, err)
+		require.Equal(t, createRev, rev)
+
+		rev, err = f.CurrentRevision(ctx)
+		require.NoError(t, err)
+		require.Equal(t, createRev, rev, "the watch cursor is the newest event")
+	}
+
+	// a failed write reports it too
+	rev, _, updated, err := f.Update(ctx, "/rev/a", []byte("v2"), createRev-1, 0)
+	require.NoError(t, err)
+	require.False(t, updated)
+	require.Equal(t, createRev, rev)
+
+	_, _, err = f.Get(ctx, "/rev/a", createRev+1, false)
+	require.ErrorIs(t, err, server.ErrFutureRev)
+
+	select {
+	case batch := <-w.Eventc:
+		require.Failf(t, "unexpected batch", "nothing was written, got %v", batch)
+	case <-time.After(200 * time.Millisecond):
+	}
 }
 
 func TestWatchAll(t *testing.T) {
@@ -501,7 +611,7 @@ func TestWatchAll(t *testing.T) {
 	err := f.Start(ctx)
 	require.NoError(t, err)
 
-	w := f.Watch(ctx, "/large/", 0)
+	w := watchRange(ctx, f, "/large/", 0)
 
 	createRecords(t, f, ctx, recordsCount, 2)
 
@@ -591,4 +701,57 @@ func valuesAsSlice(events *orderedmap.OrderedMap[string, []*server.KeyValue]) []
 	})
 
 	return flat
+}
+
+// kine asks for limit+1 records and trims exactly one to learn whether there
+// are more, so a list must never return more than its limit.
+func TestListHonoursLimit(t *testing.T) {
+	forceRetryTransaction = func(i int) bool { return false }
+
+	f := NewFDB(connectionString, tls.Config{}, "dir-list-limit", &sync.WaitGroup{})
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelCtx()
+	require.NoError(t, f.Start(ctx))
+
+	const keys = 7
+	for i := range keys {
+		_, err := f.Create(ctx, fmt.Sprintf("/limit/key%d", i), []byte("v"), 0)
+		require.NoError(t, err)
+	}
+	// a key with history and a deleted key between the live ones
+	_, _, _, err := f.Update(ctx, "/limit/key2", []byte("v2"), mustRev(t, ctx, f, "/limit/key2"), 0)
+	require.NoError(t, err)
+	_, _, deleted, err := f.Delete(ctx, "/limit/key3", mustRev(t, ctx, f, "/limit/key3"))
+	require.NoError(t, err)
+	require.True(t, deleted)
+	live := []string{"/limit/key0", "/limit/key1", "/limit/key2", "/limit/key4", "/limit/key5", "/limit/key6"}
+
+	for limit := int64(1); limit <= int64(len(live))+1; limit++ {
+		for _, keysOnly := range []bool{false, true} {
+			_, kvs, err := listPrefix(ctx, f, "/limit/", "/limit/", limit, 0, keysOnly)
+			require.NoError(t, err)
+			want := live[:min(int(limit), len(live))]
+			got := make([]string, 0, len(kvs))
+			for _, kv := range kvs {
+				got = append(got, kv.Key)
+			}
+			require.Equal(t, want, got, "limit=%d keysOnly=%v", limit, keysOnly)
+		}
+	}
+
+	// paging from a start key
+	_, kvs, err := listPrefix(ctx, f, "/limit/", "/limit/key1", 2, 0, false)
+	require.NoError(t, err)
+	require.Len(t, kvs, 2)
+	require.Equal(t, "/limit/key2", kvs[0].Key)
+	require.Equal(t, []byte("v2"), kvs[0].Value)
+	require.Equal(t, "/limit/key4", kvs[1].Key)
+}
+
+func mustRev(t *testing.T, ctx context.Context, f server.Backend, key string) int64 {
+	t.Helper()
+	_, kv, err := f.Get(ctx, key, 0, false)
+	require.NoError(t, err)
+	require.NotNil(t, kv)
+	return kv.ModRevision
 }

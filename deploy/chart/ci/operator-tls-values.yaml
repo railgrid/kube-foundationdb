@@ -1,0 +1,23 @@
+# Cluster file from the FoundationDB operator's ConfigMap, TLS everywhere,
+# client certificates required, access limited to the API server's namespace.
+replicas: 3
+foundationdb:
+  clusterFile:
+    configMap:
+      name: kube-fdb-config
+  directory: tenant-a
+  tls:
+    secretName: fdb-client-tls
+tls:
+  secretName: kube-foundationdb-tls
+  clientCA:
+    secretName: kube-foundationdb-client-ca
+metrics:
+  serviceMonitor:
+    enabled: true
+networkPolicy:
+  enabled: true
+  from:
+  - namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kcp

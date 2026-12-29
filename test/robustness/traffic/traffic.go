@@ -38,80 +38,50 @@ func SimulateTraffic(ctx context.Context, t *testing.T, lg *zap.Logger, clus *e2
 
 	lm := identity.NewLeaseIDStorage()
 	// Use the highest MaximalQPS of all traffic profiles as burst otherwise actual traffic may be accidentally limited
-	limiter := rate.NewLimiter(rate.Limit(profile.MaximalQPS), profile.BurstableQPS)
+	limiter := rate.NewLimiter(rate.Limit(profile.KeyValue.MaximalQPS), profile.KeyValue.BurstableQPS)
 
 	err := traffic.CheckEmptyDatabaseAtStart(ctx, lg, endpoints, clientSet)
 	require.NoError(t, err)
 
 	wg := sync.WaitGroup{}
-	nonUniqueWriteLimiter := traffic.NewConcurrencyLimiter(profile.MaxNonUniqueRequestConcurrency)
+	nonUniqueWriteLimiter := traffic.NewConcurrencyLimiter(profile.KeyValue.MaxNonUniqueRequestConcurrency)
 	finish := make(chan struct{})
 
 	keyStore := traffic.NewKeyStore(10, "key")
+	kubernetesStorage := traffic.NewKubernetesStorage()
 
 	lg.Info("Start traffic")
 	startTime := time.Since(clientSet.BaseTime())
-	for i := range profile.MemberClientCount {
-		wg.Add(1)
-
-		c, nerr := clientSet.NewClient([]string{endpoints[i%len(endpoints)]})
-		require.NoError(t, nerr)
-		go func(c *client.RecordingClient) {
-			defer wg.Done()
-			defer c.Close()
-
-			tf.RunTrafficLoop(ctx, traffic.RunTrafficLoopParam{
-				Client:                             c,
-				QPSLimiter:                         limiter,
-				IDs:                                clientSet.IdentityProvider(),
-				LeaseIDStorage:                     lm,
-				NonUniqueRequestConcurrencyLimiter: nonUniqueWriteLimiter,
-				KeyStore:                           keyStore,
-				Finish:                             finish,
-			})
-		}(c)
+	err = traffic.SimulateKeyValueTraffic(ctx, &wg, profile.KeyValue, endpoints, clientSet, tf, traffic.RunTrafficLoopParam{
+		QPSLimiter:                         limiter,
+		IDs:                                clientSet.IdentityProvider(),
+		LeaseIDStorage:                     lm,
+		NonUniqueRequestConcurrencyLimiter: nonUniqueWriteLimiter,
+		KeyStore:                           keyStore,
+		Storage:                            kubernetesStorage,
+		Finish:                             finish,
+	})
+	require.NoError(t, err)
+	if profile.Watch != nil {
+		err = traffic.SimulateWatchTraffic(ctx, &wg, profile.Watch, endpoints, clientSet, tf, traffic.RunWatchLoopParam{
+			Config:     *profile.Watch,
+			QPSLimiter: limiter,
+			KeyStore:   keyStore,
+			Storage:    kubernetesStorage,
+			Finish:     finish,
+			Logger:     lg,
+		})
+		require.NoError(t, err)
 	}
-	for range profile.ClusterClientCount {
-		wg.Add(1)
-
-		c, nerr := clientSet.NewClient(endpoints)
-		require.NoError(t, nerr)
-		go func(c *client.RecordingClient) {
-			defer wg.Done()
-			defer c.Close()
-
-			tf.RunTrafficLoop(ctx, traffic.RunTrafficLoopParam{
-				Client:                             c,
-				QPSLimiter:                         limiter,
-				IDs:                                clientSet.IdentityProvider(),
-				LeaseIDStorage:                     lm,
-				NonUniqueRequestConcurrencyLimiter: nonUniqueWriteLimiter,
-				KeyStore:                           keyStore,
-				Finish:                             finish,
-			})
-		}(c)
-	}
-	if !profile.ForbidCompaction {
-		wg.Add(1)
-		c, nerr := clientSet.NewClient(endpoints)
-		if nerr != nil {
-			t.Fatal(nerr)
+	if profile.Compaction != nil {
+		if profile.Compaction.Period < traffic.MinimalCompactionPeriod {
+			t.Fatalf("Compaction period %v below minimal %v", profile.Compaction.Period, traffic.MinimalCompactionPeriod)
 		}
-		go func(c *client.RecordingClient) {
-			defer wg.Done()
-			defer c.Close()
-
-			compactionPeriod := traffic.DefaultCompactionPeriod
-			if profile.CompactPeriod != time.Duration(0) {
-				compactionPeriod = profile.CompactPeriod
-			}
-
-			tf.RunCompactLoop(ctx, traffic.RunCompactLoopParam{
-				Client: c,
-				Period: compactionPeriod,
-				Finish: finish,
-			})
-		}(c)
+		err = traffic.SimulateCompactionTraffic(ctx, &wg, profile.Compaction, endpoints, clientSet, tf, traffic.RunCompactLoopParam{
+			Period: profile.Compaction.Period,
+			Finish: finish,
+		})
+		require.NoError(t, err)
 	}
 	var fr *report.FailpointInjection
 	select {
@@ -152,8 +122,8 @@ func SimulateTraffic(ctx context.Context, t *testing.T, lg *zap.Logger, clus *e2
 	watchTotal := traffic.CalculateWatchStats(reports, startTime, endTime)
 	lg.Info("Reporting complete watch", zap.Int("requests", watchTotal.Requests), zap.Int("events", watchTotal.Events), zap.Float64("eventsQPS", watchTotal.EventsQPS()), zap.Int("progressNotifies", watchTotal.ProgressNotifies), zap.Int("immediateClosures", watchTotal.ImmediateClosures), zap.Duration("period", watchTotal.Period), zap.Duration("avgDuration", watchTotal.AvgDuration()))
 
-	if beforeFailpointStats.QPS() < profile.MinimalQPS {
-		t.Errorf("Requiring minimal %f qps before failpoint injection for test results to be reliable, got %f qps", profile.MinimalQPS, beforeFailpointStats.QPS())
+	if beforeFailpointStats.QPS() < profile.KeyValue.MinimalQPS {
+		t.Errorf("Requiring minimal %f qps before failpoint injection for test results to be reliable, got %f qps", profile.KeyValue.MinimalQPS, beforeFailpointStats.QPS())
 	}
 	// TODO: Validate QPS post failpoint injection to ensure that we sufficiently cover the period when the cluster recovers.
 	return reports

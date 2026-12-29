@@ -1,0 +1,11 @@
+{{- if .Values.foundationdb.clusterFile.value }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kube-foundationdb.fullname" . }}-cluster-file
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-foundationdb.labels" . | nindent 4 }}
+data:
+  cluster-file: {{ .Values.foundationdb.clusterFile.value | trim | quote }}
+{{- end }}

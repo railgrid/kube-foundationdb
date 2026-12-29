@@ -3,66 +3,84 @@ package fdb
 import (
 	"bufio"
 	"fmt"
-	"github.com/apple/foundationdb/bindings/go/src/fdb"
-	"github.com/sirupsen/logrus"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+	"time"
+
+	"github.com/apple/foundationdb/bindings/go/src/fdb"
+	"github.com/sirupsen/logrus"
 )
 
+const traceDir = "/tmp"
+
+// newestTrace returns the most recently modified FDB client trace file.
 func newestTrace() (string, error) {
-	files, _ := filepath.Glob("/tmp/trace*.json")
-	if len(files) == 0 {
-		return "", fmt.Errorf("no files found")
+	files, _ := filepath.Glob(filepath.Join(traceDir, "trace*.json"))
+	newest := ""
+	var newestTime time.Time
+	for _, file := range files {
+		// a trace file can be rotated away between the glob and the stat
+		info, err := os.Stat(file)
+		if err != nil {
+			continue
+		}
+		if newest == "" || info.ModTime().After(newestTime) {
+			newest, newestTime = file, info.ModTime()
+		}
 	}
-	sort.Slice(files, func(i, j int) bool {
-		fi, _ := os.Stat(files[i])
-		fj, _ := os.Stat(files[j])
-		return fi.ModTime().After(fj.ModTime())
-	})
-	return files[0], nil
+	if newest == "" {
+		return "", fmt.Errorf("no trace files found in %s", traceDir)
+	}
+	return newest, nil
 }
 
-func followFile(file string) {
+// logTraceLines logs the complete lines of file from offset on and returns
+// the offset to continue from.
+func logTraceLines(file string, offset int64) int64 {
 	f, err := os.Open(file)
 	if err != nil {
-		panic(err)
+		return offset
 	}
 	defer f.Close()
 
-	_, err = f.Seek(0, io.SeekStart)
-	if err != nil {
-		return
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return offset
 	}
 	r := bufio.NewReader(f)
-
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
-			return
+			// a partial last line is read again once it is complete
+			return offset
 		}
+		offset += int64(len(line))
 		logrus.Trace(strings.TrimRight(line, "\n"))
 	}
 }
 
+// logFDBTraces turns on the FDB client trace when debug logging is enabled
+// and copies it to the log.
 func logFDBTraces() error {
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
-		if err := fdb.Options().SetTraceEnable("/tmp"); err != nil {
+		if err := fdb.Options().SetTraceEnable(traceDir); err != nil {
 			return err
 		}
 		if err := fdb.Options().SetTraceFormat("json"); err != nil {
 			return err
 		}
 		go func() {
-			prevFile := ""
+			file := ""
+			offset := int64(0)
 			for {
-				nextFile, err := newestTrace()
-				if err == nil && nextFile != prevFile {
-					followFile(nextFile)
-					prevFile = nextFile
+				if newest, err := newestTrace(); err == nil {
+					if newest != file {
+						file, offset = newest, 0
+					}
+					offset = logTraceLines(file, offset)
 				}
+				time.Sleep(time.Second)
 			}
 		}()
 	}

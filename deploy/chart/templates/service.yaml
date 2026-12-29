@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kube-foundationdb.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-foundationdb.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "kube-foundationdb.selectorLabels" . | nindent 4 }}
+  ports:
+  - name: etcd
+    port: {{ .Values.service.port }}
+    targetPort: etcd
+    protocol: TCP
+    appProtocol: {{ ternary "https" "kubernetes.io/h2c" (not (empty .Values.tls.secretName)) }}
+  {{- if .Values.metrics.enabled }}
+  - name: metrics
+    port: 8080
+    targetPort: metrics
+    protocol: TCP
+  {{- end }}

@@ -17,7 +17,7 @@ package validate
 import (
 	"errors"
 	"fmt"
-	forkedModel "github.com/faroshq/kube-foundationdb/test/robustness/model"
+	forkedModel "github.com/railgrid/kube-foundationdb/test/robustness/model"
 	"go.etcd.io/etcd/tests/v3/robustness/validate"
 	"reflect"
 	"time"
@@ -47,8 +47,9 @@ func validateWatch(lg *zap.Logger, cfg Config, reports []report.ClientReport, re
 	err := validateWatchError(lg, cfg, reports, replay)
 	if err != nil {
 		lg.Error("Watch validation failed", zap.Duration("duration", time.Since(start)), zap.Error(err))
+	} else {
+		lg.Info("Watch validation success", zap.Duration("duration", time.Since(start)))
 	}
-	lg.Info("Watch validation success", zap.Duration("duration", time.Since(start)))
 	return validate.ResultFromError(err)
 }
 
@@ -112,22 +113,22 @@ func validateFilter(lg *zap.Logger, report report.ClientReport) (err error) {
 func validateBookmarkable(lg *zap.Logger, report report.ClientReport) (err error) {
 	for _, op := range report.Watch {
 		var lastProgressNotifyRevision int64
-		var lastEvent model.WatchEvent
+		var lastEventRevision int64
 		for _, resp := range op.Responses {
 			for _, event := range resp.Events {
 				if event.Revision <= lastProgressNotifyRevision {
-					lg.Error("Broke watch guarantee", zap.String("guarantee", "bookmarkable1"), zap.Int("client", report.ClientID), zap.Any("event", event), zap.Int64("lastProgressNotifyRevision", lastProgressNotifyRevision))
+					lg.Error("Broke watch guarantee", zap.String("guarantee", "bookmarkable"), zap.Int("client", report.ClientID), zap.Int64("revision", event.Revision))
 					err = errBrokeBookmarkable
 				}
-				lastEvent = event
+				lastEventRevision = event.Revision
 			}
 			if resp.IsProgressNotify {
 				if resp.Revision < lastProgressNotifyRevision {
-					lg.Error("Broke watch guarantee", zap.String("guarantee", "bookmarkable2"), zap.Int("client", report.ClientID), zap.Int64("revision", resp.Revision), zap.Any("lastProgressNotifyRevision", lastProgressNotifyRevision))
+					lg.Error("Broke watch guarantee", zap.String("guarantee", "bookmarkable"), zap.Int("client", report.ClientID), zap.Int64("revision", resp.Revision))
 					err = errBrokeBookmarkable
 				}
-				if resp.Revision < lastEvent.Revision {
-					lg.Error("Broke watch guarantee", zap.String("guarantee", "bookmarkable3"), zap.Int("client", report.ClientID), zap.Any("resp", resp), zap.Any("lastEvent", lastEvent))
+				if resp.Revision < lastEventRevision {
+					lg.Error("Broke watch guarantee", zap.String("guarantee", "bookmarkable"), zap.Int("client", report.ClientID), zap.Int64("revision", resp.Revision))
 					err = errBrokeBookmarkable
 				}
 				lastProgressNotifyRevision = resp.Revision
@@ -261,7 +262,7 @@ func validatePrevKV(lg *zap.Logger, replay *forkedModel.EtcdReplay, report repor
 		}
 		for _, resp := range op.Responses {
 			for _, event := range resp.Events {
-				// Get state state just before the current event.
+				// Get state just before the current event.
 				state, err2 := replay.StateForRevision(event.Revision - 1)
 				if err2 != nil {
 					panic(err2)
@@ -279,14 +280,13 @@ func validatePrevKV(lg *zap.Logger, replay *forkedModel.EtcdReplay, report repor
 
 				// We allow PrevValue to be nil since in the face of compaction, etcd does not
 				// guarantee its presence.
-
 				if event.PrevValue != nil {
-					statePrevValue := state.KeyValues[event.Key]
-					// Kine does not support version
-					statePrevValue.Version = 0
-					if *event.PrevValue != statePrevValue {
-						lg.Error("Incorrect event prevValue field", zap.Int("client", report.ClientID), zap.Any("event", event), zap.Any("previousValue", state.KeyValues[event.Key]))
-
+					val, ok := state.GetValue(event.Key)
+					if !ok {
+						lg.Error("Incorrect event prevValue field", zap.Int("client", report.ClientID), zap.Any("event", event), zap.Any("previousValue", nil))
+						err = errBrokePrevKV
+					} else if statePrevValue := withoutVersion(*val); *event.PrevValue != statePrevValue {
+						lg.Error("Incorrect event prevValue field", zap.Int("client", report.ClientID), zap.Any("event", event), zap.Any("previousValue", *val))
 						err = errBrokePrevKV
 					}
 				}
@@ -300,14 +300,14 @@ func validateIsCreate(lg *zap.Logger, replay *forkedModel.EtcdReplay, report rep
 	for _, op := range report.Watch {
 		for _, resp := range op.Responses {
 			for _, event := range resp.Events {
-				// Get state state just before the current event.
+				// Get state just before the current event.
 				state, err2 := replay.StateForRevision(event.Revision - 1)
 				if err2 != nil {
 					panic(err2)
 				}
 				// A create event will not have an entry in our history and a non-create
 				// event *should* have an entry in our history.
-				if _, prevKeyExists := state.KeyValues[event.Key]; event.IsCreate == prevKeyExists {
+				if _, prevKeyExists := state.GetValue(event.Key); event.IsCreate == prevKeyExists {
 					lg.Error("Incorrect event IsCreate field", zap.Int("client", report.ClientID), zap.Any("event", event))
 					err = errBrokeIsCreate
 				}
@@ -354,4 +354,10 @@ func firstWatchEvent(op model.WatchOperation) *model.WatchEvent {
 		}
 	}
 	return nil
+}
+
+// withoutVersion clears the key version, which Kine does not track.
+func withoutVersion(v model.ValueRevision) model.ValueRevision {
+	v.Version = 0
+	return v
 }

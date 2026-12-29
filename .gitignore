@@ -1,3 +1,6 @@
 .fdb/
-bin/kube-foundationdb
+.kcp/
+.etcd/
+.conformance/
+.e2e-kind/
 bin/

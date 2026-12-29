@@ -1,0 +1,159 @@
+# Prow jobs for this repository, served at https://prow-dev.railgrid.ai.
+# Prow reads this file from the pull request's own HEAD, so a PR that changes
+# it is tested with its own version. Runbook: hack/ci/prow/README.md.
+#
+# Every job runs `hack/ci/prow/job.sh <job>` in the CI image railgrid/railgrid
+# publishes (its hack/ci/prow/image/): Go, helm, kind, kubectl and Docker.
+# FoundationDB is installed into the checkout by `make fdb-install`.
+#
+# The repository is public and cloned anonymously: no clone key.
+#
+# No job that runs by default is `optional`, so Tide does not merge past a red
+# one. An approver can waive a job on one PR with `/override <context>`.
+#
+# The kind and conformance jobs carry the label preset-dind-enabled and run
+# PRIVILEGED on the shared cluster nodes. Prow tests a PR from outside the
+# railgrid org only after an org member comments /ok-to-test: read the diff
+# first, this file and hack/ci/prow/ included.
+#
+# Every job has a CPU limit equal to its request, and a memory limit; the
+# nodes also run the dev platform. Do not remove them.
+#
+# The nightly conformance runs and the weekly benchmark are periodics, which
+# Prow cannot read from a repository: they are in railgrid/ops,
+# cicd/apps/railgrid-dev/prow/config.yaml, and run the same job.sh.
+presubmits:
+  # make verify and make build: gofmt, vet, go.mod tidiness, chart lint. No database.
+  - name: pull-kube-foundationdb-verify
+    skip_if_only_changed: '^docs/|\.md$'
+    branches:
+      - ^main$
+    decoration_config:
+      timeout: 20m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - verify
+          resources:
+            requests:
+              cpu: "4"
+              memory: 6Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+
+  # make test and make test-robustness: the driver, the etcd client smoke tests and the
+  # etcd robustness harness (linearizability), against a FoundationDB in the pod.
+  - name: pull-kube-foundationdb-test
+    skip_if_only_changed: '^docs/|\.md$'
+    branches:
+      - ^main$
+    decoration_config:
+      timeout: 40m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - test
+          resources:
+            requests:
+              cpu: "4"
+              memory: 6Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+
+  # make test-e2e-kcp: kcp on the shim, for each of the latest three kcp minors. No Docker.
+  - name: pull-kube-foundationdb-e2e-kcp
+    skip_if_only_changed: '^docs/|\.md$'
+    branches:
+      - ^main$
+    decoration_config:
+      timeout: 60m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - e2e-kcp
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "4"
+              memory: 12Gi
+
+  # make e2e-kind: the image, installed with the chart next to a FoundationDB, in a kind cluster.
+  - name: pull-kube-foundationdb-e2e-kind
+    skip_if_only_changed: '^docs/|\.md$'
+    branches:
+      - ^main$
+    labels:
+      preset-dind-enabled: "true"
+    decoration_config:
+      timeout: 45m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - e2e-kind
+          securityContext:
+            privileged: true
+          # Docker-in-Docker keeps images and layers in an emptyDir on the
+          # node's root disk; the request keeps the scheduler from stacking
+          # more of these jobs on a node than its disk holds.
+          resources:
+            requests:
+              cpu: "4"
+              memory: 6Gi
+              ephemeral-storage: 20Gi
+            limits:
+              cpu: "4"
+              memory: 10Gi
+
+  # make conformance-all: upstream sig-api-machinery conformance on k3s, newest Kubernetes
+  # minor. About 40 minutes, so on demand only: /test pull-kube-foundationdb-conformance.
+  # The nightly periodics cover all three minors.
+  - name: pull-kube-foundationdb-conformance
+    always_run: false
+    optional: true
+    branches:
+      - ^main$
+    labels:
+      preset-dind-enabled: "true"
+    decoration_config:
+      timeout: 90m
+    spec:
+      containers:
+        - image: ghcr.io/railgrid/railgrid-ci:v3
+          command:
+            - runner.sh
+          args:
+            - hack/ci/prow/job.sh
+            - conformance
+          securityContext:
+            privileged: true
+          # Docker-in-Docker keeps images and layers in an emptyDir on the
+          # node's root disk; the request keeps the scheduler from stacking
+          # more of these jobs on a node than its disk holds.
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+              ephemeral-storage: 20Gi
+            limits:
+              cpu: "4"
+              memory: 12Gi

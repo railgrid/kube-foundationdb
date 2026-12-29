@@ -3,16 +3,18 @@ package fdb
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
 	"github.com/apple/foundationdb/bindings/go/src/fdb"
 	"github.com/apple/foundationdb/bindings/go/src/fdb/directory"
 	"github.com/k3s-io/kine/pkg/broadcaster"
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/k3s-io/kine/pkg/tls"
+	"github.com/k3s-io/kine/pkg/ttl"
 	"github.com/sirupsen/logrus"
-	"sync"
-	"sync/atomic"
-	"time"
 )
 
 var (
@@ -26,7 +28,9 @@ func init() {
 
 func New(_ context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
 	logrus.Info("New FDB backend")
-	return false, NewFDB(cfg.DataSourceName, cfg.BackendTLSConfig, Directory, wg), nil
+	backend := NewFDB(cfg.DataSourceName, cfg.BackendTLSConfig, Directory, wg)
+	ThisFDB.disableHealthKey = cfg.DisableHealthKey
+	return false, backend, nil
 }
 
 type FDB struct {
@@ -34,6 +38,7 @@ type FDB struct {
 	connectionString string
 	dirName          string
 	wg               *sync.WaitGroup
+	disableHealthKey bool
 
 	db  fdb.Database
 	dir directory.DirectorySubspace
@@ -49,9 +54,13 @@ type FDB struct {
 	ctx         context.Context
 
 	backgroundReadWg sync.WaitGroup
-	lastWatchRev     atomic.Int64
-	pollActive       atomic.Bool
-	counts           *countTracker
+	// lastWatchRev is the watch poll cursor: the revision of the newest event
+	// handed to the broadcaster. It is what CurrentRevision reports while the
+	// poll loop runs, because kine only sends watch progress notifications
+	// for a revision that every watcher has been sent.
+	lastWatchRev atomic.Int64
+	pollActive   atomic.Bool
+	counts       *countTracker
 
 	// pollKick wakes the watch poll loop immediately after a local write
 	// commits, instead of waiting for the FDB watch to fire (~10-30ms). Sub-ms
@@ -142,17 +151,34 @@ func (f *FDB) Start(ctx context.Context) error {
 	f.byKeyCurrent = CreateByKeyCurrentSubspace(f.dir)
 	f.watch = CreateWatchSubspace(f.dir)
 	f.compactRev = CreateCompactRevisionSubspace(f.dir)
-	f.rev = CreateRevisionSubspace(f.dir)
+	f.rev = CreateRevisionSubspace(f.dir, f.byRevision, f.compactRev)
 
 	// https://github.com/kubernetes/kubernetes/blob/442a69c3bdf6fe8e525b05887e57d89db1e2f3a5/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L97
-	if !APITest {
-		if _, err := f.Create(ctx, "/registry/health", []byte(`{"health":"true"}`), 0); err != nil {
+	if !APITest && !f.disableHealthKey {
+		if _, err := f.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0); err != nil {
 			if !errors.Is(err, server.ErrKeyExists) {
 				logrus.Errorf("Failed to create health check key: %v", err)
 			}
 		}
 	}
-	go f.ttl(ctx)
+	// Lease expiry is kine's shared implementation: list the leased keys,
+	// watch for new ones, delete each when its TTL elapses. It returns when
+	// its watch ends, which also happens when the broadcaster drops it as a
+	// slow consumer or the revision it starts from is compacted meanwhile, so
+	// it is started again: without it leased keys (events) are never removed.
+	f.backgroundReadWg.Add(1)
+	go func() {
+		defer f.backgroundReadWg.Done()
+		for {
+			ttl.Run(ctx, f)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(ttlRestartDelay):
+				logrus.Warn("Lease expiry stopped, starting it again")
+			}
+		}
+	}()
 
 	logrus.Info("Started the FoundationDB backend")
 	return nil

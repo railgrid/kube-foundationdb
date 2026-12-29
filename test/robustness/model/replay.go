@@ -17,11 +17,23 @@ package model
 import (
 	"fmt"
 	"go.etcd.io/etcd/tests/v3/robustness/model"
-	"sort"
+	"maps"
+	"slices"
+
+	"github.com/anishathalye/porcupine"
 )
 
+func NewReplayFromOperations(ops []porcupine.Operation) *EtcdReplay {
+	requests := []model.EtcdRequest{}
+	for _, op := range ops {
+		requests = append(requests, op.Input.(model.EtcdRequest))
+	}
+	return NewReplay(requests)
+}
+
 func NewReplay(persistedRequests []model.EtcdRequest) *EtcdReplay {
-	state := freshEtcdState()
+	keys := keysFromRequests(persistedRequests)
+	state := freshEtcdState(keys)
 	// Padding for index 0 and 1, so the index matches the revision.
 	revisionToEtcdState := []EtcdState{state, state}
 	var events []model.PersistedEvent
@@ -91,7 +103,7 @@ func toWatchEvents(prevState *EtcdState, request model.EtcdRequest, response mod
 					events = append(events, e)
 				}
 			case model.PutOperation:
-				_, leaseExists := prevState.Leases[op.Put.LeaseID]
+				leaseExists := prevState.leaseExists(op.Put.LeaseID)
 				if op.Put.LeaseID != 0 && !leaseExists {
 					break
 				}
@@ -104,7 +116,7 @@ func toWatchEvents(prevState *EtcdState, request model.EtcdRequest, response mod
 					},
 					Revision: response.Revision,
 				}
-				if _, ok := prevState.KeyValues[op.Put.Key]; !ok {
+				if _, ok := prevState.GetValue(op.Put.Key); !ok {
 					e.IsCreate = true
 				}
 				events = append(events, e)
@@ -113,15 +125,7 @@ func toWatchEvents(prevState *EtcdState, request model.EtcdRequest, response mod
 			}
 		}
 	case model.LeaseRevoke:
-		deletedKeys := []string{}
-		for key := range prevState.Leases[request.LeaseRevoke.LeaseID].Keys {
-			if _, ok := prevState.KeyValues[key]; ok {
-				deletedKeys = append(deletedKeys, key)
-			}
-		}
-
-		sort.Strings(deletedKeys)
-		for _, key := range deletedKeys {
+		for _, key := range prevState.leaseKeys(request.LeaseRevoke.LeaseID) {
 			e := model.PersistedEvent{
 				Event: model.Event{
 					Type: model.DeleteOperation,
@@ -133,4 +137,42 @@ func toWatchEvents(prevState *EtcdState, request model.EtcdRequest, response mod
 		}
 	}
 	return events
+}
+
+func ModelKeys(operations []porcupine.Operation) []string {
+	requests := []model.EtcdRequest{}
+	for _, op := range operations {
+		requests = append(requests, op.Input.(model.EtcdRequest))
+	}
+	return keysFromRequests(requests)
+}
+
+func keysFromRequests(requests []model.EtcdRequest) []string {
+	keysMap := map[string]bool{}
+	for _, request := range requests {
+		switch request.Type {
+		case model.Range:
+			keysMap[request.Range.Start] = true
+			if request.Range.End != "" {
+				keysMap[request.Range.End] = true
+			}
+		case model.Txn:
+			for _, op := range slices.Concat(request.Txn.OperationsOnSuccess, request.Txn.OperationsOnFailure) {
+				switch op.Type {
+				case model.RangeOperation:
+					keysMap[op.Range.Start] = true
+					if op.Range.End != "" {
+						keysMap[op.Range.End] = true
+					}
+				case model.PutOperation:
+					keysMap[op.Put.Key] = true
+				case model.DeleteOperation:
+					keysMap[op.Delete.Key] = true
+				}
+			}
+		}
+	}
+	keys := slices.Collect(maps.Keys(keysMap))
+	slices.Sort(keys)
+	return keys
 }

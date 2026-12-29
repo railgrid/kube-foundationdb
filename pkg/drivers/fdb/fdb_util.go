@@ -80,6 +80,17 @@ func processBatch(db fdb.Database, selector fdb.SelectorRange, collector Process
 		}
 		it := rt.GetRange(selector, fdb.RangeOptions{Mode: mode}).Iterator()
 
+		// reads a collector needs besides the range are started here, so that
+		// they travel with the range read and do not cost a round trip of
+		// their own
+		if p, ok := collector.(interface {
+			prefetch(tr *fdb.Transaction) error
+		}); ok {
+			if err := p.prefetch(&tr); err != nil {
+				return res, err
+			}
+		}
+
 		collector.startBatch()
 		for i := 0; res.collectorNeedsMore; i++ {
 			if lastKey, collectorNeedsMore, err := collector.next(&tr, it); err != nil {

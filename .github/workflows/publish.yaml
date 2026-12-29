@@ -1,0 +1,150 @@
+# Builds and publishes the container image and the Helm chart after a merge to
+# main and on a version tag. Pull requests are tested by Prow (.prow.yaml), not
+# here: this workflow only publishes what has already merged.
+#
+#   main:    ghcr.io/railgrid/kube-foundationdb:sha-<commit> and :main
+#            chart 0.0.0-main
+#   v1.2.3:  ghcr.io/railgrid/kube-foundationdb:v1.2.3
+#            chart 1.2.3, and a GitHub release with generated notes
+#
+# The chart goes to oci://ghcr.io/railgrid/charts/kube-foundationdb. Its
+# appVersion is the image tag of the same build, so a published chart installs
+# the image it was published with.
+#
+# The main chart version is fixed and every merge overwrites it. Its
+# appVersion is an immutable sha-<commit> image tag, so whoever follows that
+# chart by digest gets a new pod spec with each build. 0.0.0-main is a
+# prerelease below every release, so a release version range never matches it.
+#
+# To release: tag a commit of main with vX.Y.Z (semver, with the v) and push
+# the tag.
+name: publish
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+# One publish per ref at a time, in order, so an older main build cannot
+# overwrite 0.0.0-main after a newer one, and never cancel one halfway through
+# a push.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/railgrid/kube-foundationdb
+  CHART_DIR: deploy/chart
+  CHART_REGISTRY: oci://ghcr.io/railgrid/charts
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.v.outputs.image_tag }}
+      chart_version: ${{ steps.v.outputs.chart_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versions
+        id: v
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH[-prerelease]" >&2
+              exit 1
+            fi
+            image_tag="$GITHUB_REF_NAME"
+            chart_version="${GITHUB_REF_NAME#v}"
+            tags="$IMAGE:$image_tag"
+          else
+            sha="${GITHUB_SHA::12}"
+            image_tag="sha-$sha"
+            chart_version="0.0.0-main"
+            tags="$IMAGE:$image_tag,$IMAGE:main"
+          fi
+          {
+            echo "image_tag=$image_tag"
+            echo "chart_version=$chart_version"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Lint the chart
+        run: |
+          set -euo pipefail
+          helm lint "$CHART_DIR" --strict --set foundationdb.clusterFile.value=kube:fdb@127.0.0.1:4500
+
+      # arm64 is built under emulation (cgo, so no cross-compiling without a
+      # cross toolchain and an arm64 libfdb_c); it is the slow part.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.v.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.v.outputs.image_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # After the image, so a published chart never names an image that is not there.
+      - name: Package and push the chart
+        env:
+          CHART_VERSION: ${{ steps.v.outputs.chart_version }}
+          APP_VERSION: ${{ steps.v.outputs.image_tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GH_ACTOR" --password-stdin
+          helm package "$CHART_DIR" --version "$CHART_VERSION" --app-version "$APP_VERSION" --destination "$RUNNER_TEMP/chart"
+          helm push "$RUNNER_TEMP/chart/kube-foundationdb-$CHART_VERSION.tgz" "$CHART_REGISTRY"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ needs.publish.outputs.image_tag }}
+          CHART_VERSION: ${{ needs.publish.outputs.chart_version }}
+        run: |
+          set -euo pipefail
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          {
+            echo "Image: \`$IMAGE:$IMAGE_TAG\`"
+            echo
+            echo "Chart: \`helm install kube-foundationdb $CHART_REGISTRY/kube-foundationdb --version $CHART_VERSION\`"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes "${prerelease[@]}"

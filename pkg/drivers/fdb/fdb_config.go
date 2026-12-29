@@ -27,6 +27,10 @@ var (
 	// millions of times.
 	pollErrorBackoff = 100 * time.Millisecond
 
+	// ttlRestartDelay is the pause before lease expiry is started again
+	// after its watch ended.
+	ttlRestartDelay = time.Second
+
 	// For testing only
 	UseSequentialId = false
 	APITest         = false

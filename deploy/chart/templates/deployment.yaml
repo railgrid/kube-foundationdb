@@ -1,0 +1,245 @@
+{{- include "kube-foundationdb.validate" . }}
+{{- $serverTLS := not (empty .Values.tls.secretName) }}
+{{- $clientCA := not (empty .Values.tls.clientCA.secretName) }}
+{{- $fdbTLS := not (empty .Values.foundationdb.tls.secretName) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kube-foundationdb.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-foundationdb.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  {{- with .Values.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kube-foundationdb.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kube-foundationdb.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        {{- if .Values.foundationdb.clusterFile.value }}
+        # Rolls the pods when the inline cluster file changes.
+        checksum/cluster-file: {{ .Values.foundationdb.clusterFile.value | trim | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "kube-foundationdb.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      # The FoundationDB client rewrites its cluster file when the
+      # coordinators change, and a ConfigMap or Secret mount is read-only: the
+      # file is copied into a volume the client can write.
+      - name: cluster-file
+        image: {{ include "kube-foundationdb.image" . }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command:
+        - cp
+        - /etc/foundationdb-source/fdb.cluster
+        - /var/lib/foundationdb/fdb.cluster
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+        - name: cluster-file-source
+          mountPath: /etc/foundationdb-source
+          readOnly: true
+        - name: cluster-file
+          mountPath: /var/lib/foundationdb
+      containers:
+      - name: kube-foundationdb
+        image: {{ include "kube-foundationdb.image" . }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        args:
+        - --listen-address=0.0.0.0:2379
+        - --fdb-directory={{ .Values.foundationdb.directory }}
+        - --fdb-poll-interval={{ .Values.foundationdb.pollInterval }}
+        - --metrics-bind-address={{ ternary ":8080" "0" .Values.metrics.enabled }}
+        - --log-format={{ .Values.logFormat }}
+        {{- if .Values.debug }}
+        - --debug
+        {{- end }}
+        {{- if $serverTLS }}
+        - --server-cert-file=/etc/kube-foundationdb/tls/tls.crt
+        - --server-key-file=/etc/kube-foundationdb/tls/tls.key
+        {{- if $clientCA }}
+        - --trusted-ca-file=/etc/kube-foundationdb/client-ca/ca.crt
+        {{- end }}
+        {{- if and .Values.metrics.enabled .Values.metrics.plainHTTP }}
+        - --metrics-ignore-tls-config
+        {{- end }}
+        {{- end }}
+        {{- if $fdbTLS }}
+        - --ca-file=/etc/kube-foundationdb/fdb-tls/ca.crt
+        - --cert-file=/etc/kube-foundationdb/fdb-tls/tls.crt
+        - --key-file=/etc/kube-foundationdb/fdb-tls/tls.key
+        {{- end }}
+        {{- with .Values.extraArgs }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        env:
+        - name: FDB_CLUSTER_FILE
+          value: /var/lib/foundationdb/fdb.cluster
+        {{- with .Values.extraEnv }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        ports:
+        - name: etcd
+          containerPort: 2379
+          protocol: TCP
+        {{- if .Values.metrics.enabled }}
+        - name: metrics
+          containerPort: 8080
+          protocol: TCP
+        {{- end }}
+        # The listener opens only after the shim has reached FoundationDB and
+        # opened its directory. The kubelet's gRPC probe cannot speak TLS, so
+        # with TLS the probes only check that the port accepts connections.
+        startupProbe:
+          {{- if $serverTLS }}
+          tcpSocket:
+            port: etcd
+          {{- else }}
+          grpc:
+            port: 2379
+          {{- end }}
+          {{- toYaml .Values.probes.startup | nindent 10 }}
+        readinessProbe:
+          {{- if $serverTLS }}
+          tcpSocket:
+            port: etcd
+          {{- else }}
+          grpc:
+            port: 2379
+          {{- end }}
+          {{- toYaml .Values.probes.readiness | nindent 10 }}
+        livenessProbe:
+          tcpSocket:
+            port: etcd
+          {{- toYaml .Values.probes.liveness | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop: ["ALL"]
+        {{- with .Values.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        volumeMounts:
+        - name: cluster-file
+          mountPath: /var/lib/foundationdb
+        {{- if $serverTLS }}
+        - name: server-tls
+          mountPath: /etc/kube-foundationdb/tls
+          readOnly: true
+        {{- end }}
+        {{- if $clientCA }}
+        - name: client-ca
+          mountPath: /etc/kube-foundationdb/client-ca
+          readOnly: true
+        {{- end }}
+        {{- if $fdbTLS }}
+        - name: fdb-tls
+          mountPath: /etc/kube-foundationdb/fdb-tls
+          readOnly: true
+        {{- end }}
+      volumes:
+      - name: cluster-file
+        emptyDir: {}
+      - name: cluster-file-source
+        {{- with .Values.foundationdb.clusterFile }}
+        {{- if .secret.name }}
+        secret:
+          secretName: {{ .secret.name }}
+          items:
+          - key: {{ .secret.key }}
+            path: fdb.cluster
+        {{- else }}
+        configMap:
+          name: {{ default (printf "%s-cluster-file" (include "kube-foundationdb.fullname" $)) .configMap.name }}
+          items:
+          - key: {{ ternary "cluster-file" .configMap.key (not (empty .value)) }}
+            path: fdb.cluster
+        {{- end }}
+        {{- end }}
+      {{- if $serverTLS }}
+      - name: server-tls
+        secret:
+          secretName: {{ .Values.tls.secretName }}
+      {{- end }}
+      {{- if $clientCA }}
+      - name: client-ca
+        secret:
+          secretName: {{ .Values.tls.clientCA.secretName }}
+          items:
+          - key: {{ .Values.tls.clientCA.key }}
+            path: ca.crt
+      {{- end }}
+      {{- if $fdbTLS }}
+      - name: fdb-tls
+        secret:
+          secretName: {{ .Values.foundationdb.tls.secretName }}
+          items:
+          - key: {{ .Values.foundationdb.tls.caKey }}
+            path: ca.crt
+          - key: {{ .Values.foundationdb.tls.certKey }}
+            path: tls.crt
+          - key: {{ .Values.foundationdb.tls.keyKey }}
+            path: tls.key
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

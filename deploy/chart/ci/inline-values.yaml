@@ -1,0 +1,4 @@
+# Cluster file given inline; everything else at its default.
+foundationdb:
+  clusterFile:
+    value: "kube:fdb@fdb-0.fdb.default.svc.cluster.local:4500"

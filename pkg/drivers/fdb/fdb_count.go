@@ -6,7 +6,12 @@ import (
 	"github.com/k3s-io/kine/pkg/server"
 )
 
-// countTracker maintains live object counts per Counted prefix, updated from
+// keyRange is an etcd range: [key, end).
+type keyRange struct {
+	key, end string
+}
+
+// countTracker maintains live object counts per counted range, updated from
 // the watch poll loop, so the apiserver's periodic per-resource Count calls
 // (storage_objects metrics, once a minute per resource) don't each pay a full
 // prefix scan.
@@ -19,8 +24,16 @@ import (
 // counts, partial ranges, no live poll — falls back to the exact scan.
 type countTracker struct {
 	mu      sync.Mutex
-	entries map[string]*countEntry
+	entries map[keyRange]*countEntry
+	// appliedRev is the revision of the newest event apply has seen. A scan
+	// older than that cannot seed an entry: the events between the two are
+	// in neither the scan nor any later apply.
+	appliedRev int64
 }
+
+// maxTrackedCounts bounds the tracker: every tracked range costs a comparison
+// per watch event. The apiserver counts one range per resource.
+const maxTrackedCounts = 4096
 
 type countEntry struct {
 	count   int64
@@ -28,16 +41,17 @@ type countEntry struct {
 }
 
 func newCountTracker() *countTracker {
-	return &countTracker{entries: map[string]*countEntry{}}
+	return &countTracker{entries: map[keyRange]*countEntry{}}
 }
 
 func (t *countTracker) reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.entries = map[string]*countEntry{}
+	t.entries = map[keyRange]*countEntry{}
+	t.appliedRev = 0
 }
 
-func (t *countTracker) get(prefix string) (int64, int64, bool) {
+func (t *countTracker) get(prefix keyRange) (int64, int64, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.entries[prefix]
@@ -47,14 +61,15 @@ func (t *countTracker) get(prefix string) (int64, int64, bool) {
 	return e.count, e.seedRev, true
 }
 
-func (t *countTracker) seed(prefix string, count, seedRev int64) {
+func (t *countTracker) seed(prefix keyRange, count, seedRev int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// keep an existing entry: it has been maintained since its own seed and
 	// re-seeding with an older scan could lose events applied in between
-	if _, ok := t.entries[prefix]; !ok {
-		t.entries[prefix] = &countEntry{count: count, seedRev: seedRev}
+	if _, ok := t.entries[prefix]; ok || t.appliedRev > seedRev || len(t.entries) >= maxTrackedCounts {
+		return
 	}
+	t.entries[prefix] = &countEntry{count: count, seedRev: seedRev}
 }
 
 // apply folds a poll batch into every tracked prefix. Events arrive in
@@ -62,15 +77,15 @@ func (t *countTracker) seed(prefix string, count, seedRev int64) {
 func (t *countTracker) apply(events []*server.Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.entries) == 0 {
-		return
+	if len(events) > 0 {
+		t.appliedRev = events[len(events)-1].KV.ModRevision
 	}
 	for _, event := range events {
 		if !event.Create && !event.Delete {
 			continue
 		}
 		for prefix, e := range t.entries {
-			if event.KV.ModRevision <= e.seedRev || !doesEventHavePrefix(event.KV.Key, prefix) {
+			if event.KV.ModRevision <= e.seedRev || !event.InRange(prefix.key, prefix.end) {
 				continue
 			}
 			if event.Create {

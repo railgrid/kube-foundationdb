@@ -1,3 +1,7 @@
-.fdb/
-bin/
 .git/
+.fdb/
+.kcp/
+.etcd/
+.conformance/
+.e2e-kind/
+bin/

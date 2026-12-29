@@ -21,7 +21,7 @@ func TestCountTracksLiveObjects(t *testing.T) {
 	inner := ThisFDB
 
 	// an active watcher keeps the poll loop (and therefore the tracker) live
-	w := f.Watch(ctx, "/count/", 0)
+	w := watchRange(ctx, f, "/count/", 0)
 	require.Zero(t, w.CompactRevision)
 
 	for i := range 5 {
@@ -30,7 +30,7 @@ func TestCountTracksLiveObjects(t *testing.T) {
 	}
 
 	// first Count seeds the tracker via exact scan
-	_, n, err := f.Count(ctx, "/count/", "/count/", 0)
+	_, n, err := countPrefix(ctx, f, "/count/", "/count/", 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 5, n)
 
@@ -39,25 +39,25 @@ func TestCountTracksLiveObjects(t *testing.T) {
 		_, err := f.Create(ctx, fmt.Sprintf("/count/obj-%d", i), []byte("v"), 0)
 		require.NoError(t, err)
 	}
-	_, kv, err := f.Get(ctx, "/count/obj-0", "", 0, 0, false)
+	_, kv, err := f.Get(ctx, "/count/obj-0", 0, false)
 	require.NoError(t, err)
 	_, _, deleted, err := f.Delete(ctx, "/count/obj-0", kv.ModRevision)
 	require.NoError(t, err)
 	require.True(t, deleted)
-	_, kv, err = f.Get(ctx, "/count/obj-1", "", 0, 0, false)
+	_, kv, err = f.Get(ctx, "/count/obj-1", 0, false)
 	require.NoError(t, err)
 	_, _, updated, err := f.Update(ctx, "/count/obj-1", []byte("v2"), kv.ModRevision, 0)
 	require.NoError(t, err)
 	require.True(t, updated)
 
 	require.Eventually(t, func() bool {
-		_, n, err := f.Count(ctx, "/count/", "/count/", 0)
+		_, n, err := countPrefix(ctx, f, "/count/", "/count/", 0)
 		return err == nil && n == 6
 	}, 10*time.Second, 50*time.Millisecond, "tracked count should converge to 6")
 
 	// the cached path must agree with a fresh exact scan
 	if inner.pollActive.Load() {
-		cached, _, ok := inner.counts.get("/count/")
+		cached, _, ok := inner.counts.get(keyRange{key: "/count/", end: "/count0"})
 		require.True(t, ok, "prefix should be tracked")
 		require.EqualValues(t, 6, cached)
 	}

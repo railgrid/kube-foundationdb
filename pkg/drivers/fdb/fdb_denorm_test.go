@@ -36,7 +36,7 @@ func TestListFallsBackWithoutDenormalizedData(t *testing.T) {
 	}
 
 	assertList := func(stage string) {
-		rev, kvs, err := f.List(ctx, "/denorm/", "/denorm/", 0, 0, false)
+		rev, kvs, err := listPrefix(ctx, f, "/denorm/", "/denorm/", 0, 0, false)
 		require.NoError(t, err, stage)
 		require.NotZero(t, rev, stage)
 		require.Len(t, kvs, len(values), stage)
@@ -61,7 +61,7 @@ func TestListFallsBackWithoutDenormalizedData(t *testing.T) {
 
 	// updates re-denormalize; a mixed batch must read both paths
 	newValue := []byte(fmt.Sprintf("updated-%d", time.Now().UnixNano()))
-	_, kv, err := f.Get(ctx, "/denorm/small", "", 0, 0, false)
+	_, kv, err := f.Get(ctx, "/denorm/small", 0, false)
 	require.NoError(t, err)
 	_, _, updated, err := f.Update(ctx, "/denorm/small", newValue, kv.ModRevision, 0)
 	require.NoError(t, err)
