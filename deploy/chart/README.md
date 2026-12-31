@@ -55,6 +55,9 @@ directory, to share one FoundationDB cluster between them: they do not see
 each other's keys. Changing the directory of a running release points the API
 server at an empty store.
 
+For kcp, that is one release per shard. `docs/migration.md` in the repository
+describes that layout and how to move a shard from etcd.
+
 The shim keeps no state, so every replica serves, and `replicas` can be
 changed freely. A write made through one replica reaches watchers on another
 within `foundationdb.pollInterval` (default 5ms).

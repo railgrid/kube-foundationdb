@@ -34,6 +34,7 @@ Kubernetes v1.37, v1.36 and v1.35 through k3s (`make conformance-all`).
 ## Layout
 
 - `cmd/kube-foundationdb`: the shim binary (kine app + FDB driver)
+- `cmd/etcd-migrate`, `pkg/migrate`: copies an etcd into the shim
 - `pkg/drivers/fdb`: the FoundationDB kine driver
 - `deploy/chart`: the Helm chart ([reference](deploy/chart/README.md))
 - `test/smoke`: etcd clientv3 round-trip tests against a running shim
@@ -107,6 +108,9 @@ The chart does not install FoundationDB. See
 [deploy/chart/README.md](deploy/chart/README.md) for the values, TLS and how
 to point an API server at the Service.
 
+To move an existing control plane from etcd, and to run several kcp shards on
+one FoundationDB cluster, see [docs/migration.md](docs/migration.md).
+
 `make image` builds the image locally. FoundationDB servers advertise their
 registered addresses, so the cluster must be reachable at those addresses
 from inside the container, not through port mapping.
@@ -130,6 +134,9 @@ make test-e2e         # the same against your own kcp build (KCP_BINARY)
 make e2e-kind         # image + chart + FoundationDB in a kind cluster
 make conformance-all  # upstream sig-api-machinery conformance on k3s (K8S_VERSION)
 ```
+
+`test/e2e` also migrates: kcp is filled on a real etcd, the etcd is copied
+into the shim, and the same kcp is started on it.
 
 `test/e2e` starts the shim on a random port with a per-run directory, starts
 `kcp start --etcd-servers ...` on it, and checks CRUD, watch delivery and that

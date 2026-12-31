@@ -27,7 +27,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd cmd
 COPY pkg pkg
-RUN CGO_ENABLED=1 go build -trimpath -o /out/kube-foundationdb ./cmd/kube-foundationdb
+RUN CGO_ENABLED=1 go build -trimpath -o /out/kube-foundationdb ./cmd/kube-foundationdb \
+    && CGO_ENABLED=0 go build -trimpath -o /out/etcd-migrate ./cmd/etcd-migrate
 
 FROM debian:bookworm-slim
 RUN apt-get update \
@@ -35,6 +36,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /usr/lib/libfdb_c.so /usr/lib/libfdb_c.so
 COPY --from=builder /out/kube-foundationdb /usr/local/bin/kube-foundationdb
+# Copies an etcd into the shim (docs/migration.md); not used by the shim.
+COPY --from=builder /out/etcd-migrate /usr/local/bin/etcd-migrate
 
 # The FDB client reads the cluster file named by FDB_CLUSTER_FILE (default
 # /etc/foundationdb/fdb.cluster) and rewrites it when the coordinators change,

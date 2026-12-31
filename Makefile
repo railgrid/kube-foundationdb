@@ -24,6 +24,9 @@ KCP_BINARY ?= $(REPO_ROOT)/../../kcp-dev/kcp/bin/kcp
 # The kcp releases the e2e suite is run against: the latest three minors.
 KCP_VERSIONS ?= v0.34.1 v0.33.8 v0.32.5
 
+# The etcd the migration e2e copies from and the benchmark compares with.
+ETCD_VERSION ?= v3.7.5
+
 IMAGE ?= kube-foundationdb:dev
 CHART_DIR := deploy/chart
 
@@ -32,8 +35,9 @@ help: ## list the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-22s %s\n", $$1, $$2}'
 
 .PHONY: build
-build: ## build bin/kube-foundationdb
+build: ## build bin/kube-foundationdb and bin/etcd-migrate
 	go build -o bin/kube-foundationdb ./cmd/kube-foundationdb
+	CGO_ENABLED=0 go build -o bin/etcd-migrate ./cmd/etcd-migrate
 
 # ---- FoundationDB for development and tests ----
 
@@ -126,14 +130,16 @@ test-smoke: build fdb-start ## etcd clientv3 smoke tests against a shim this tar
 
 .PHONY: test-e2e
 test-e2e: build fdb-start ## full e2e: the kcp binary at KCP_BINARY running on FoundationDB
-	KCP_BINARY=$(KCP_BINARY) go test ./test/e2e/ -v -count=1 -timeout 900s
+	etcd=$$(hack/download-etcd.sh $(ETCD_VERSION)) || exit 1; \
+	ETCD_BINARY=$$etcd KCP_BINARY=$(KCP_BINARY) go test ./test/e2e/ -v -count=1 -timeout 1500s
 
 .PHONY: test-e2e-kcp
 test-e2e-kcp: build fdb-start ## the e2e against each kcp release in KCP_VERSIONS (downloaded into .kcp/)
-	@for version in $(KCP_VERSIONS); do \
+	@etcd=$$(hack/download-etcd.sh $(ETCD_VERSION)) || exit 1; \
+	for version in $(KCP_VERSIONS); do \
 		kcp=$$(hack/download-kcp.sh $$version) || exit 1; \
 		echo "== kcp $$version"; \
-		KCP_BINARY=$$kcp go test ./test/e2e/ -v -count=1 -timeout 900s || exit 1; \
+		ETCD_BINARY=$$etcd KCP_BINARY=$$kcp go test ./test/e2e/ -v -count=1 -timeout 1500s || exit 1; \
 	done
 
 .PHONY: test-robustness
